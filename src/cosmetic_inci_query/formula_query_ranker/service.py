@@ -42,6 +42,8 @@ class FormulaQueryRankerService:
         self.repeat_ngram_size = int(cfg.get("repeat_ngram_size", 2))
         self.repeat_penalty = float(cfg.get("repeat_penalty", 4.5))
         self.logit_clamp = float(cfg.get("logit_clamp", 500.0))
+        # Multiplicative down-weight applied to logits of CAS-conflicted mappings
+        self.conflict_logit_penalty = float(cfg.get("conflict_logit_penalty", 0.8))
 
     def policy_digest(self) -> str:
         """Compute deterministic hash of ranking policy and algorithm version."""
@@ -61,13 +63,15 @@ class FormulaQueryRankerService:
         normalized_query: str,
         product_type: str,
         edition_digest: str,
+        alias_digest: str = "",
     ) -> str:
-        """Bind rewrite cache key to query, edition_digest, and policy_hash."""
+        """Bind rewrite cache key to query, edition_digest, alias graph, and policy_hash."""
         return compute_payload_sha256(
             {
                 "query": normalized_query,
                 "product_type": product_type,
                 "edition_digest": edition_digest,
+                "alias_digest": alias_digest,
                 "policy_hash": self.policy_digest(),
             }
         )
@@ -78,6 +82,7 @@ class FormulaQueryRankerService:
         mappings: list[CanonicalMapping],
         ticket: BlockTicket,
         use_cache: bool = True,
+        alias_digest: str = "",
     ) -> RankedRewriteGraph:
         """Construct and score standard INCI equivalence rewrite graph with cache checks."""
         verify_pipeline_dag(
@@ -89,7 +94,9 @@ class FormulaQueryRankerService:
             }
         )
         p_hash = self.policy_digest()
-        c_key = self.build_cache_key(parse_result.normalized_query, ticket.product_type, ticket.edition_digest)
+        c_key = self.build_cache_key(
+            parse_result.normalized_query, ticket.product_type, ticket.edition_digest, alias_digest
+        )
 
         if use_cache and self.db is not None:
             cached = self.db.get_cached_rewrite(c_key)
@@ -126,6 +133,7 @@ class FormulaQueryRankerService:
 
         verdict_by_span = {v.span_id: v for v in ticket.item_verdicts}
         nodes: list[RewriteNode] = []
+        conflict_diags: list[str] = []
         for idx, m in enumerate(mappings):
             gv = verdict_by_span.get(m.span_id)
             if gv is not None and gv.verdict in {"BLOCKED", "DOSAGE_EXCEEDED"}:
@@ -137,6 +145,10 @@ class FormulaQueryRankerService:
             else:
                 state = "ALLOWED_INCI"
                 base_logit = 2.5 * max(m.confidence, 0.25)
+            if m.conflict_status != "NONE" and state != "PROHIBITED_INCI":
+                # Conflicted alias mappings are explicitly down-weighted and marked
+                base_logit *= self.conflict_logit_penalty
+                conflict_diags.append(f"CONFLICT_DOWNWEIGHTED:{m.span_id}")
             clamped = max(-self.logit_clamp, min(self.logit_clamp, base_logit))
             nodes.append(
                 RewriteNode(
@@ -156,6 +168,7 @@ class FormulaQueryRankerService:
             repeat_ngram_size=self.repeat_ngram_size,
             repeat_penalty=self.repeat_penalty,
         )
+        diags = conflict_diags + diags
         if use_cache and self.db is not None:
             self.db.put_cached_rewrite(
                 cache_key=c_key,
@@ -163,6 +176,7 @@ class FormulaQueryRankerService:
                 edition_digest=ticket.edition_digest,
                 policy_hash=p_hash,
                 payload={
+                    "alias_digest": alias_digest,
                     "nodes": [n.__dict__ for n in nodes],
                     "ranked_paths": [
                         {

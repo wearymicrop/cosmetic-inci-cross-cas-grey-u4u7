@@ -91,6 +91,7 @@ class CosmeticPipelineContext:
             mappings=mappings,
             ticket=ticket,
             use_cache=use_cache,
+            alias_digest=self.alias_solver.graph_digest(),
         )
         receipt = self.audit_vault.record_receipt(
             receipt_id=f"RCPT-{query_id}-{decision.selected_edition_id}",

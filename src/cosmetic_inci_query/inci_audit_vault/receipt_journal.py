@@ -98,10 +98,25 @@ def assemble_receipt_dict(
                 "span_id": m.span_id,
                 "canonical_inci": m.canonical_inci,
                 "cas": m.primary_cas,
+                "associated_cas": list(m.associated_cas_numbers),
+                "candidate_materials": list(m.candidate_materials),
+                "conflict_status": m.conflict_status,
+                "cas_check_mode": m.cas_check_mode,
                 "match_mode": m.match_mode,
+                "confidence": m.confidence,
                 "percent_ww": m.percent_ww,
             }
             for m in mappings
+        ],
+        "guard_checks": [
+            {
+                "span_id": v.span_id,
+                "canonical_inci": v.canonical_inci,
+                "checked_cas_numbers": list(v.checked_cas_numbers),
+                "verdict": v.verdict,
+                "winning_rule_id": v.winning_rule_id,
+            }
+            for v in ticket.item_verdicts
         ],
         "diagnostics": sorted(set(diags)),
     }

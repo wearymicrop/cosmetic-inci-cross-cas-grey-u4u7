@@ -85,6 +85,52 @@ class TestAliasEquivSolver(unittest.TestCase):
         self.assertAlmostEqual(mappings[0].percent_ww or 0.0, 5.0)
         self.assertAlmostEqual(mappings[1].percent_ww or 0.0, 1.5)
 
+    def test_cross_cas_bridge_keeps_all_associated_numbers(self) -> None:
+        """Bridged class keeps every associated CAS plus candidates and conflict status."""
+        edges = self.base_edges + [
+            AliasEdge("水杨酸乙基己酯", "SALICYLIC ACID", "TRADE", "INCI", "118-60-5"),
+        ]
+        solver = AliasEquivSolverService(edges=edges)
+        res = solver.resolve_term("BHA")
+        self.assertEqual(res.associated_cas_numbers, ("118-60-5", "69-72-7"))
+        self.assertEqual(res.primary_cas, "118-60-5")
+        self.assertEqual(res.conflict_status, "CAS_CONFLICT")
+        self.assertIn("SALICYLIC ACID", res.candidate_materials)
+        self.assertIn("水杨酸乙基己酯", res.candidate_materials)
+
+    def test_conflict_mapping_confidence_never_full_score(self) -> None:
+        """Exact match on a CAS-conflicted class is capped below full confidence."""
+        edges = self.base_edges + [
+            AliasEdge("水杨酸乙基己酯", "SALICYLIC ACID", "TRADE", "INCI", "118-60-5"),
+        ]
+        solver = AliasEquivSolverService(edges=edges)
+        conflicted = solver.resolve_term("水杨酸")
+        self.assertEqual(conflicted.match_mode, "EXACT_UNION_FIND")
+        self.assertLess(conflicted.confidence, 1.0)
+        self.assertAlmostEqual(conflicted.confidence, solver.conflict_confidence_cap)
+        clean = solver.resolve_term("VB3")
+        self.assertEqual(clean.confidence, 1.0)
+        self.assertEqual(clean.conflict_status, "NONE")
+
+    def test_evidence_strength_adjudicates_cas_check_mode(self) -> None:
+        """Strong exact evidence selects STRICT_MERGED; weak fuzzy evidence selects ISOLATED."""
+        solver = AliasEquivSolverService(edges=self.base_edges)
+        exact = solver.resolve_term("BHA")
+        self.assertEqual(exact.cas_check_mode, "STRICT_MERGED")
+        weak_fuzzy = solver.resolve_term("水杨算")
+        self.assertEqual(weak_fuzzy.match_mode, "FUZZY_EDIT")
+        self.assertLess(weak_fuzzy.confidence, solver.strict_merge_min_confidence)
+        self.assertEqual(weak_fuzzy.cas_check_mode, "ISOLATED")
+
+    def test_graph_digest_changes_on_upstream_edge_ingestion(self) -> None:
+        """Alias graph digest is deterministic but changes when upstream edges change."""
+        solver = AliasEquivSolverService(edges=self.base_edges)
+        digest_before = solver.graph_digest()
+        rebuilt = AliasEquivSolverService(edges=list(self.base_edges))
+        self.assertEqual(digest_before, rebuilt.graph_digest())
+        solver.ingest_edges([AliasEdge("水杨酸乙基己酯", "SALICYLIC ACID", "TRADE", "INCI", "118-60-5")])
+        self.assertNotEqual(digest_before, solver.graph_digest())
+
 
 if __name__ == "__main__":
     unittest.main()

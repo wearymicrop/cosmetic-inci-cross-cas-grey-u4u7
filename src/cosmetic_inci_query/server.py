@@ -121,6 +121,8 @@ def _handle_guard_check(
             canonical_inci=str(it["canonical_inci"]).upper(),
             primary_cas=str(it.get("primary_cas", "")),
             percent_ww=float(it["percent_ww"]) if it.get("percent_ww") is not None else None,
+            associated_cas_numbers=tuple(str(c) for c in it.get("associated_cas_numbers", ())),
+            cas_check_mode=str(it.get("cas_check_mode", "ISOLATED")),
         )
         for i, it in enumerate(body.get("items", []))
     ]

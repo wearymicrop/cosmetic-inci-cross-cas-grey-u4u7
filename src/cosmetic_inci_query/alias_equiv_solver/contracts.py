@@ -30,7 +30,13 @@ class EquivClass:
 
 @dataclass(frozen=True)
 class CanonicalMapping:
-    """Resolution outcome for a single parsed query span."""
+    """Resolution outcome for a single parsed query span.
+
+    Cross-CAS bridged classes keep every associated registration number in
+    ``associated_cas_numbers`` (never just the first), all candidate raw
+    materials in ``candidate_materials``, and an explicit ``conflict_status``
+    so downstream guard/ranker/audit stages can reconcile the correction.
+    """
 
     span_id: str
     raw_surface: str
@@ -42,6 +48,10 @@ class CanonicalMapping:
     percent_ww: float | None
     equiv_members: tuple[str, ...] = field(default_factory=tuple)
     diagnostics: tuple[str, ...] = field(default_factory=tuple)
+    associated_cas_numbers: tuple[str, ...] = field(default_factory=tuple)
+    candidate_materials: tuple[str, ...] = field(default_factory=tuple)
+    conflict_status: str = "NONE"  # "NONE" | "CAS_CONFLICT"
+    cas_check_mode: str = "ISOLATED"  # "ISOLATED" | "STRICT_MERGED"
 
 
 @dataclass(frozen=True)

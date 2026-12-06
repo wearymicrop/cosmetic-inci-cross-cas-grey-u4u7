@@ -7,12 +7,20 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class DoseCheckItem:
-    """Single ingredient candidate with resolved INCI, CAS, and proposed concentration."""
+    """Single ingredient candidate with resolved INCI, CAS, and proposed concentration.
+
+    ``associated_cas_numbers`` carries every registration number bridged by the
+    alias equivalence class. ``cas_check_mode`` decides whether the guard checks
+    only ``primary_cas`` (``ISOLATED``) or every associated number
+    (``STRICT_MERGED``) so cross-CAS leaks cannot slip through the primary key.
+    """
 
     span_id: str
     canonical_inci: str
     primary_cas: str
     percent_ww: float | None
+    associated_cas_numbers: tuple[str, ...] = field(default_factory=tuple)
+    cas_check_mode: str = "ISOLATED"  # "ISOLATED" | "STRICT_MERGED"
 
 
 @dataclass(frozen=True)
@@ -44,6 +52,7 @@ class GuardVerdict:
     max_allowed_percent: float | None
     conflict_rules: tuple[RuleDecision, ...] = field(default_factory=tuple)
     has_rule_conflict: bool = False
+    checked_cas_numbers: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)

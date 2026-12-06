@@ -12,6 +12,7 @@ import urllib.request
 from contextlib import redirect_stdout
 from pathlib import Path
 
+from cosmetic_inci_query.alias_equiv_solver import AliasEdge
 from cosmetic_inci_query.cli import CosmeticPipelineContext, main as cli_main
 from cosmetic_inci_query.server import create_server, dispatch_prefix_route
 
@@ -104,6 +105,69 @@ class TestEndToEndCosmeticInci(unittest.TestCase):
         self.assertEqual(rc2, 0)
         au_payload = json.loads(buf2.getvalue())
         self.assertEqual(au_payload["reconcile"]["blocked_count"], 1)
+
+    def test_cross_cas_bridge_pipeline_reconcilable_and_recomputed(self) -> None:
+        """Cross-CAS bridge keeps all numbers, strict-checks the guard, and invalidates cache."""
+        ctx = CosmeticPipelineContext(db_path=self.db_path)
+        query = "玻尿酸钠 1% 驻留精华"
+        baseline = ctx.process_query(
+            raw_query=query,
+            formulator_id="formulator_alpha",
+            product_type="leave_on",
+            query_id="Q-BRIDGE-1",
+            force_edition_id="lex-2026.11-stable",
+        )
+        self.assertEqual(baseline["receipt"]["verdict"], "PASS")
+        cached = ctx.process_query(
+            raw_query=query,
+            formulator_id="formulator_alpha",
+            product_type="leave_on",
+            query_id="Q-BRIDGE-2",
+            force_edition_id="lex-2026.11-stable",
+        )
+        self.assertTrue(cached["rewrite_graph"]["cache_hit"])
+
+        # Upstream change: noisy trade name bridges hyaluronate class to prohibited CAS 123-31-9
+        ctx.alias_solver.ingest_edges(
+            [AliasEdge("玻尿酸氢醌复合物", "透明质酸钠", "TRADE", "CN_STD", "123-31-9")]
+        )
+        mapping = ctx.alias_solver.resolve_term("玻尿酸钠")
+        self.assertEqual(mapping.associated_cas_numbers, ("123-31-9", "9067-32-7"))
+        self.assertEqual(mapping.conflict_status, "CAS_CONFLICT")
+        self.assertLess(mapping.confidence, 1.0)
+        self.assertEqual(mapping.cas_check_mode, "STRICT_MERGED")
+
+        bridged = ctx.process_query(
+            raw_query=query,
+            formulator_id="formulator_alpha",
+            product_type="leave_on",
+            query_id="Q-BRIDGE-3",
+            force_edition_id="lex-2026.11-stable",
+        )
+        # Alias graph change invalidated the stale rewrite cache
+        self.assertFalse(bridged["rewrite_graph"]["cache_hit"])
+        # Guard checked every associated registration number, not just the primary
+        item_verdict = bridged["ticket"]["item_verdicts"][0]
+        self.assertEqual(tuple(item_verdict["checked_cas_numbers"]), ("123-31-9", "9067-32-7"))
+        self.assertEqual(bridged["receipt"]["verdict"], "BLOCKED")
+        self.assertIn("PROHIBITED_INGREDIENT", bridged["ticket"]["reason_codes"])
+
+        # Persisted receipt is reconcilable: candidates, associated CAS, conflict, guard scope
+        rows = ctx.db.list_audit_receipts()
+        row = next(r for r in rows if r["query_id"] == "Q-BRIDGE-3")
+        payload = json.loads(row["receipt_json"])
+        resolved = payload["resolved"][0]
+        self.assertEqual(resolved["associated_cas"], ["123-31-9", "9067-32-7"])
+        self.assertEqual(resolved["conflict_status"], "CAS_CONFLICT")
+        self.assertEqual(resolved["cas_check_mode"], "STRICT_MERGED")
+        self.assertIn("玻尿酸氢醌复合物", resolved["candidate_materials"])
+        guard_check = payload["guard_checks"][0]
+        self.assertEqual(guard_check["checked_cas_numbers"], ["123-31-9", "9067-32-7"])
+        self.assertEqual(guard_check["verdict"], "BLOCKED")
+
+        summary = ctx.audit_vault.reconcile_edition()
+        self.assertTrue(summary.integrity_ok)
+        self.assertEqual(summary.total_receipts, 3)
 
     def test_prefix_dispatcher_routes_and_conflict_status(self) -> None:
         """Pure prefix-table dispatcher handles all routes and maps stale version to 409 CONFLICT."""

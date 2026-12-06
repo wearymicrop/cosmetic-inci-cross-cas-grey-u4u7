@@ -31,6 +31,44 @@ class RestrictedDoseGuardService:
             for k, v in dict(cfg.get("synergy_groups", {"SALICYLATES": 2.0, "PARABENS": 0.8})).items()
         }
 
+    @staticmethod
+    def cas_check_scope(item: DoseCheckItem) -> tuple[str, ...]:
+        """Compute the deterministic CAS scope the guard must check for an item.
+
+        ``STRICT_MERGED`` keeps the primary number plus every associated
+        registration number (duplicates removed, order stable); ``ISOLATED``
+        restricts checking to the primary number only.
+        """
+        if item.cas_check_mode == "STRICT_MERGED":
+            merged: list[str] = []
+            for cas in (item.primary_cas, *item.associated_cas_numbers):
+                clean = cas.strip()
+                if clean and clean not in merged:
+                    merged.append(clean)
+            return tuple(merged)
+        return (item.primary_cas.strip(),) if item.primary_cas.strip() else ()
+
+    def _collect_rules(
+        self,
+        snapshot: BanlistSnapshot,
+        canonical_inci: str,
+        cas_scope: tuple[str, ...],
+    ) -> list[IngredientRule]:
+        """Find all candidate rules matching the INCI name or any CAS in scope."""
+        if self.vocab_store is not None:
+            seen: dict[str, IngredientRule] = {}
+            for cas in cas_scope or ("",):
+                for rule in self.vocab_store.lookup_rules(snapshot, canonical_inci, cas):
+                    seen[rule.rule_id] = rule
+            return [seen[k] for k in sorted(seen)]
+        seen_local: dict[str, IngredientRule] = {}
+        for r in snapshot.by_inci.get(canonical_inci, ()):
+            seen_local[r.rule_id] = r
+        for cas in cas_scope:
+            for r in snapshot.by_cas.get(cas, ()):
+                seen_local[r.rule_id] = r
+        return [seen_local[k] for k in sorted(seen_local)]
+
     def evaluate_items(
         self,
         items: list[DoseCheckItem],
@@ -40,27 +78,24 @@ class RestrictedDoseGuardService:
     ) -> BlockTicket:
         """Evaluate candidate ingredients against snapshot rules with deterministic conflict ordering."""
         verdicts: list[GuardVerdict] = []
+        cas_scope_by_span: dict[str, tuple[str, ...]] = {}
         for item in items:
-            if self.vocab_store is not None:
-                cand_rules = self.vocab_store.lookup_rules(snapshot, item.canonical_inci, item.primary_cas)
-            else:
-                seen: dict[str, IngredientRule] = {}
-                for r in snapshot.by_inci.get(item.canonical_inci, ()):
-                    seen[r.rule_id] = r
-                if item.primary_cas:
-                    for r in snapshot.by_cas.get(item.primary_cas, ()):
-                        seen[r.rule_id] = r
-                cand_rules = [seen[k] for k in sorted(seen)]
+            cas_scope = self.cas_check_scope(item)
+            cas_scope_by_span[item.span_id] = cas_scope
+            cand_rules = self._collect_rules(snapshot, item.canonical_inci, cas_scope)
             verdicts.append(
                 resolve_ingredient_rules(
                     item=item,
                     candidate_rules=cand_rules,
                     product_type=product_type,
                     near_limit_ratio=self.near_limit_ratio,
+                    checked_cas=cas_scope,
                 )
             )
 
-        synergy_violations = check_synergy_groups(items, snapshot, product_type, self.synergy_caps)
+        synergy_violations = check_synergy_groups(
+            items, snapshot, product_type, self.synergy_caps, cas_scope_by_span=cas_scope_by_span
+        )
         all_outcomes = [v.verdict for v in verdicts]
         if synergy_violations:
             all_outcomes.append("DOSAGE_EXCEEDED")
@@ -89,13 +124,20 @@ class RestrictedDoseGuardService:
         product_type: str = "leave_on",
         ticket_id: str = "TKT-001",
     ) -> BlockTicket:
-        """Convert CanonicalMapping records from AliasEquivSolverService and evaluate guard rules."""
+        """Convert CanonicalMapping records from AliasEquivSolverService and evaluate guard rules.
+
+        Every associated registration number and the evidence-adjudicated check
+        mode propagate into the guard so cross-CAS bridged aliases are verified
+        against all linked numbers, never just the primary one.
+        """
         items = [
             DoseCheckItem(
                 span_id=m.span_id,
                 canonical_inci=m.canonical_inci,
                 primary_cas=m.primary_cas,
                 percent_ww=m.percent_ww,
+                associated_cas_numbers=m.associated_cas_numbers,
+                cas_check_mode=m.cas_check_mode,
             )
             for m in mappings
         ]

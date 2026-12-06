@@ -113,6 +113,70 @@ class TestRestrictedDoseGuard(unittest.TestCase):
         self.assertEqual(ticket.overall_verdict, "PASS")
         self.assertEqual(ticket.item_verdicts[0].reason_code, "NO_RESTRICTING_RULE")
 
+    def test_strict_merge_checks_all_associated_cas_numbers(self) -> None:
+        """STRICT_MERGED finds prohibited rules hiding behind non-primary associated CAS."""
+        rules = [
+            IngredientRule("R-SAL-ALL", "SALICYLIC ACID", "69-72-7", BanTier.RESTRICTED, "ALL", 3.0, "SALICYLATES", 50, "General"),
+            IngredientRule("R-PROH-HQ", "HYDROQUINONE", "123-31-9", BanTier.PROHIBITED, "ALL", 0.0, "", 10, "Banned"),
+        ]
+        snap = _make_snapshot(rules)
+        item = DoseCheckItem(
+            "SP-1",
+            "SALICYLIC ACID",
+            "69-72-7",
+            1.0,
+            associated_cas_numbers=("69-72-7", "123-31-9"),
+            cas_check_mode="STRICT_MERGED",
+        )
+        ticket = self.guard.evaluate_items([item], snap, product_type="leave_on")
+        self.assertEqual(ticket.overall_verdict, "BLOCKED")
+        self.assertEqual(ticket.item_verdicts[0].winning_rule_id, "R-PROH-HQ")
+        self.assertEqual(ticket.item_verdicts[0].checked_cas_numbers, ("69-72-7", "123-31-9"))
+
+    def test_isolated_mode_checks_only_primary_cas(self) -> None:
+        """ISOLATED scope never looks past the primary CAS, avoiding false kills."""
+        snap = _make_snapshot(self.rules)
+        item = DoseCheckItem(
+            "SP-1",
+            "SALICYLIC ACID",
+            "69-72-7",
+            1.0,
+            associated_cas_numbers=("69-72-7", "123-31-9"),
+            cas_check_mode="ISOLATED",
+        )
+        ticket = self.guard.evaluate_items([item], snap, product_type="leave_on")
+        self.assertEqual(ticket.overall_verdict, "PASS")
+        self.assertEqual(ticket.item_verdicts[0].checked_cas_numbers, ("69-72-7",))
+
+    def test_strict_merge_synergy_counts_groups_reachable_via_associated_cas(self) -> None:
+        """Synergy totals include groups reachable only through an associated CAS bridge."""
+        rules = self.rules + [
+            IngredientRule("R-BETAINE-SAL", "BETAINE SALICYLATE", "17671-53-3", BanTier.RESTRICTED, "leave_on", 1.5, "SALICYLATES", 25, "Limit 1.5%"),
+        ]
+        snap = _make_snapshot(rules)
+        bridged = DoseCheckItem(
+            "SP-2",
+            "UNKNOWN CLEAN ESTER",
+            "9000-00-0",
+            1.2,
+            associated_cas_numbers=("9000-00-0", "17671-53-3"),
+            cas_check_mode="STRICT_MERGED",
+        )
+        items = [DoseCheckItem("SP-1", "SALICYLIC ACID", "69-72-7", 1.4), bridged]
+        strict_ticket = self.guard.evaluate_items(items, snap, product_type="leave_on")
+        self.assertTrue(any("SALICYLATES" in v for v in strict_ticket.synergy_violations))
+
+        isolated = DoseCheckItem(
+            "SP-2",
+            "UNKNOWN CLEAN ESTER",
+            "9000-00-0",
+            1.2,
+            associated_cas_numbers=("9000-00-0", "17671-53-3"),
+            cas_check_mode="ISOLATED",
+        )
+        isolated_ticket = self.guard.evaluate_items([items[0], isolated], snap, product_type="leave_on")
+        self.assertFalse(any("SALICYLATES" in v for v in isolated_ticket.synergy_violations))
+
 
 if __name__ == "__main__":
     unittest.main()

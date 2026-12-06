@@ -141,6 +141,47 @@ class TestFormulaQueryRanker(unittest.TestCase):
         self.assertEqual(graph.ranked_paths, ())
         self.assertIn("NO_ALLOWED_REWRITE_NODES", graph.diagnostics)
 
+    def test_conflict_mapping_explicitly_downweighted_and_marked(self) -> None:
+        """CAS-conflicted mapping logits are scaled by the penalty and carry a diagnostic mark."""
+        parsed = self.parser.parse_query("水杨酸 1.5% + 烟酰胺 5% 精华", query_id="Q-CONFLICT")
+        mappings = [
+            CanonicalMapping(
+                "SP-01", "水杨酸", "水杨酸", "SALICYLIC ACID", "118-60-5", "EXACT_UNION_FIND", 0.6, 1.5,
+                associated_cas_numbers=("118-60-5", "69-72-7"),
+                conflict_status="CAS_CONFLICT",
+                cas_check_mode="STRICT_MERGED",
+            ),
+            CanonicalMapping("SP-02", "烟酰胺", "烟酰胺", "NIACINAMIDE", "98-92-0", "EXACT_UNION_FIND", 1.0, 5.0),
+        ]
+        verdicts = (
+            GuardVerdict("SP-01", "SALICYLIC ACID", "118-60-5", 1.5, "PASS", "R-SAL", "COMPLIANT_DOSAGE", 3.0),
+            GuardVerdict("SP-02", "NIACINAMIDE", "98-92-0", 5.0, "PASS", "R-NIA", "COMPLIANT_DOSAGE", 10.0),
+        )
+        ticket = BlockTicket("T-CF", "ed-1", "dig-1", "leave_on", "PASS", (), (), (), verdicts, ("COMPLIANT_DOSAGE",))
+        graph = self.ranker.rank_rewrites(parsed, mappings, ticket, use_cache=False)
+        self.assertIn("CONFLICT_DOWNWEIGHTED:SP-01", graph.diagnostics)
+        self.assertNotIn("CONFLICT_DOWNWEIGHTED:SP-02", graph.diagnostics)
+        node_by_label = {n.label: n for n in graph.nodes}
+        penalty = self.ranker.conflict_logit_penalty
+        self.assertAlmostEqual(node_by_label["SALICYLIC ACID"].log_score, round(2.5 * 0.6 * penalty, 6))
+        self.assertAlmostEqual(node_by_label["NIACINAMIDE"].log_score, round(2.5 * 1.0, 6))
+
+    def test_cache_invalidates_when_alias_graph_digest_changes(self) -> None:
+        """Upstream alias graph changes alter the cache key and force recomputation."""
+        parsed = self.parser.parse_query("烟酰胺 5% 精华", query_id="Q-ALIAS-CACHE")
+        mappings = [
+            CanonicalMapping("SP-01", "烟酰胺", "烟酰胺", "NIACINAMIDE", "98-92-0", "EXACT_UNION_FIND", 1.0, 5.0),
+        ]
+        verdicts = (GuardVerdict("SP-01", "NIACINAMIDE", "98-92-0", 5.0, "PASS", "R-NIA", "COMPLIANT_DOSAGE", 10.0),)
+        ticket = BlockTicket("T1", "ed-1", "digest-A", "leave_on", "PASS", (), (), (), verdicts, ("COMPLIANT_DOSAGE",))
+        g1 = self.ranker.rank_rewrites(parsed, mappings, ticket, alias_digest="graph-v1")
+        self.assertFalse(g1.cache_hit)
+        g1_repeat = self.ranker.rank_rewrites(parsed, mappings, ticket, alias_digest="graph-v1")
+        self.assertTrue(g1_repeat.cache_hit)
+        g2 = self.ranker.rank_rewrites(parsed, mappings, ticket, alias_digest="graph-v2")
+        self.assertFalse(g2.cache_hit)
+        self.assertNotEqual(g1.cache_key, g2.cache_key)
+
 
 if __name__ == "__main__":
     unittest.main()

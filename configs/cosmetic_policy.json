@@ -10,7 +10,9 @@
   "alias_solver": {
     "fuzzy_min_jaccard": 0.42,
     "max_edit_distance": 2,
-    "canonical_tier_order": ["CAS", "INCI", "CN_STD", "COLLOQUIAL", "TRADE"]
+    "canonical_tier_order": ["CAS", "INCI", "CN_STD", "COLLOQUIAL", "TRADE"],
+    "conflict_confidence_cap": 0.6,
+    "strict_merge_min_confidence": 0.8
   },
   "canary_ctrl": {
     "default_canary_bps": 2500,
@@ -31,6 +33,7 @@
     "length_alpha": 0.65,
     "repeat_ngram_size": 2,
     "repeat_penalty": 4.5,
-    "logit_clamp": 500.0
+    "logit_clamp": 500.0,
+    "conflict_logit_penalty": 0.8
   }
 }

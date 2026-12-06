@@ -9,6 +9,9 @@
 2. **等价类合并契约（`alias_equiv_solver`）**：
    - 使用并查集（Union-Find）+ 路径压缩维护俗名、商品名、标准中文名、标准 INCI 与 CAS 编号的等价关系。
    - 代表元选取仅依赖确定性优先级元组 `(tier_rank, canonical_name)`，与边输入顺序完全无关；若同一等价类桥接两个互异 CAS 编号，抛出或记录 `ALIAS_CAS_CONFLICT` 诊断码。
+   - 跨号桥接等价类的纠偏结果必须可对账：`CanonicalMapping` 保留全部关联登记号 `associated_cas_numbers`（不得只留首号）、候选原料 `candidate_materials` 与冲突状态 `conflict_status`。
+   - 冲突映射置信度不得维持满分：命中 `CAS_CONFLICT` 等价类时置信度封顶 `conflict_confidence_cap`（默认 0.6）。
+   - 跨号歧义按证据强弱裁决核查模式：匹配证据（精确并查集命中为 1.0，模糊纠错为相似度分）≥ `strict_merge_min_confidence`（默认 0.8）时输出 `STRICT_MERGED`（从严并查），否则输出 `ISOLATED`（隔离消歧防误杀）。
 3. **版本切流与乐观锁契约（`canary_lexicon_ctrl` & `banlist_vocab_store`）**：
    - 词典版本状态机：`DRAFT -> CANARY -> ACTIVE -> RETIRED | ROLLED_BACK`。
    - 每次写入/激活/晋升均校验 `expected_version == current_version`，过期提交拒绝并抛出 `StaleEditionError`。
@@ -16,15 +19,18 @@
 4. **规则优先级裁决契约（`restricted_dose_guard`）**：
    - 当同一成分或协同组命中多条禁限规则时，统一按元组 `(specificity_rank, severity_rank, regulatory_priority, rule_id)` 升序裁决主结论，并保留全部命中规则形成冲突明细表。
    - 裁决状态枚举：`BLOCKED`（禁用）、`DOSAGE_EXCEEDED`（超限）、`WARN_NEAR_LIMIT`（接近上限 ≥85%）、`PASS`（合规放行）。
+   - 禁限守卫按裁判定的核查范围检查登记号：`STRICT_MERGED` 汇总主号与全部关联号的命中规则（协同组总量按各可达组累计），`ISOLATED` 仅查主号；实际核查号集合记录于 `GuardVerdict.checked_cas_numbers` 供对账。
 5. **数值稳定与束搜索契约（`formula_query_ranker`）**：
    - 路径概率归一化采用最大值平移 `LogSumExp`：
      $$\text{LSE}(x) = m + \log\sum_i \exp(x_i - m), \quad m = \max_i x_i$$
      确保在极端对数分值 $\pm 500$ 下无 `NaN`/`Inf` 且与 `Decimal` 高精度参考实现误差 $< 10^{-6}$。
    - 束搜索打分采用长度归一化得分 $\frac{\sum \log p_t}{(L)^\alpha}$，内置 2-gram 重复阻断与合法节点状态机转移掩码（禁止 `PROHIBITED` 成分直接进入 `ALLOWED_REWRITE`）。
-   - 改写缓存键为 `(query_norm, product_type, edition_digest, policy_hash, algo_version)`；上游词典切流或参数变化自动失效旧缓存。
+   - 改写缓存键为 `(query_norm, product_type, edition_digest, alias_digest, policy_hash, algo_version)`；上游词典切流、别名图边变更或参数变化自动失效旧缓存并重算。
+   - 命中 `CAS_CONFLICT` 的改写节点按 `conflict_logit_penalty`（默认 0.8）显式降权，并输出 `CONFLICT_DOWNWEIGHTED:<span_id>` 诊断标记。
    - 离线评估支持空正样本查询（返回 `EMPTY_POSITIVES` 标记而不除零）。
 6. **对账与不变量（`inci_audit_vault`）**：
    - 核验单记录 `edition_id`、`edition_digest`、`cache_status`、`block_ticket` 与 `rewrite_graph` 的 SHA-256 载荷摘要，支持按版本全量对账。
+   - 核验单 `resolved` 段保留候选原料、全部关联登记号、冲突状态与核查模式，`guard_checks` 段记录每个成分实际核查的登记号集合，确保跨号桥接纠偏结果可逐条对账。
 
 ## 2. 退化样本原因码表
 

@@ -107,6 +107,7 @@ def resolve_ingredient_rules(
     candidate_rules: list[IngredientRule],
     product_type: str,
     near_limit_ratio: float = 0.85,
+    checked_cas: tuple[str, ...] = (),
 ) -> GuardVerdict:
     """Resolve multiple overlapping rules by explicit deterministic priority tuple."""
     applicable = [
@@ -125,6 +126,7 @@ def resolve_ingredient_rules(
             max_allowed_percent=None,
             conflict_rules=(),
             has_rule_conflict=False,
+            checked_cas_numbers=checked_cas,
         )
 
     # Sort purely by explicit priority_key so input order never alters winner or conflict list
@@ -146,6 +148,7 @@ def resolve_ingredient_rules(
         max_allowed_percent=winner.max_percent,
         conflict_rules=tuple(decisions),
         has_rule_conflict=has_conflict,
+        checked_cas_numbers=checked_cas,
     )
 
 
@@ -154,20 +157,34 @@ def check_synergy_groups(
     snapshot: BanlistSnapshot,
     product_type: str,
     synergy_caps: dict[str, float],
+    cas_scope_by_span: dict[str, tuple[str, ...]] | None = None,
 ) -> list[str]:
-    """Sum combined concentrations within shared synergy groups and flag group cap violations."""
+    """Sum combined concentrations within shared synergy groups and flag group cap violations.
+
+    Items checked under ``STRICT_MERGED`` contribute their concentration to every
+    synergy group reachable through any associated CAS in their check scope, so a
+    cross-CAS bridge cannot hide group totals from the cap.
+    """
     group_totals: dict[str, float] = defaultdict(float)
     for item in items:
         if item.percent_ww is None:
             continue
+        seen: dict[str, IngredientRule] = {}
+        for r in snapshot.by_inci.get(item.canonical_inci, ()):
+            seen[r.rule_id] = r
+        for cas in (cas_scope_by_span or {}).get(item.span_id, ()):
+            for r in snapshot.by_cas.get(cas, ()):
+                seen[r.rule_id] = r
         rules = [
-            r for r in snapshot.by_inci.get(item.canonical_inci, ())
+            r for r in (seen[k] for k in sorted(seen))
             if r.product_scope in {"ALL", product_type} and r.synergy_group
         ]
         if not rules:
             continue
-        winner = min(rules, key=lambda r: rule_priority_key(r, product_type))
-        group_totals[winner.synergy_group] += item.percent_ww
+        # Strict scope may reach several synergy groups; count toward each of them
+        groups = sorted({r.synergy_group for r in rules})
+        for group_name in groups:
+            group_totals[group_name] += item.percent_ww
 
     violations: list[str] = []
     for group_name, total_pct in sorted(group_totals.items()):
